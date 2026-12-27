@@ -2,6 +2,8 @@
 
 Reviewed December 27, 2026. The source alpha is **2.1.0 build 10**, with **AutoFill 0.4.0 build 5**. The live device tests below used the earlier **2.0.1 / 0.3.1** pair. The distinction matters because a rebuilt app can lose access to its old permissions and Keychain items.
 
+The [tagged macOS run](https://github.com/numeono/mac-session-helper/actions/runs/52128386672) and [corresponding branch run](https://github.com/numeono/mac-session-helper/actions/runs/52128227626) passed. All 76 files from an anonymous download of the [prerelease source archive](https://github.com/numeono/mac-session-helper/releases/tag/v2.1.0-alpha.1) matched the reviewed Git tree. The release has no uploaded application binary.
+
 ## Current alpha
 
 The local development checks ran on Apple silicon. The deployment target is macOS 14. The full hardware and OS matrix has not been tested.
