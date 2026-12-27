@@ -2,7 +2,7 @@ import AppKit
 import CoreFoundation
 
 // DispatchQueue.main.sync cannot service a request while a main-queue block
-// is inside NSAlert.runModal(). Schedule on the run loop instead, including
+// is inside NSApp.runModal(for:). Schedule on the run loop instead, including
 // AppKit's modal mode. The handler still executes serially on the main thread.
 func onMainRunLoop(_ body: @escaping () -> Void) {
     let loop = CFRunLoopGetMain()

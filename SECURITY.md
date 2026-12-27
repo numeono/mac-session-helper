@@ -1,29 +1,28 @@
-# Security model
+# Security policy
 
-Mac Auto Unlock stores a usable login password in the local login Keychain so a task can unlock an existing desktop session. Accessibility permission allows powerful interaction with that desktop. This is experimental security-sensitive software, not a replacement for macOS authentication or a hardened boundary against the current user.
+**The current release is a source alpha for evaluation on an isolated Mac.** Keep manual control of sign-in, system approvals and recovery. Treat both features as sensitive. Leave either one disabled if you do not need it.
 
-## Trusted parties
+## Before you enable it
 
-The account owner, macOS, the installed helper, its signing identity and every process already running as that user are within the trust boundary. The Unix socket and runtime directory exclude other ordinary users through filesystem permissions and peer-UID verification. Same-user code and root can request unlocks or tamper with this environment. There is no per-client application allowlist.
+- Use a dedicated account and a physically controlled Mac. A task unlocks the console for everyone who can see or control it. Untrusted processes running as your account are outside the security boundary.
+- Keep FileVault and macOS screen locking enabled. Maintain a separate way to reach the console after a reboot. The helper requires a completed graphical login. See [Apple’s FileVault overview](https://support.apple.com/guide/security/volume-encryption-with-filevault-sec4c6dc1b6e/web).
+- Check the app location and source before granting either Accessibility permission. macOS grants broad control to trusted accessibility apps. See [Apple’s permission guide](https://support.apple.com/guide/mac-help/allow-accessibility-apps-to-access-your-mac-mh43185/mac).
+- Each feature saves a **usable copy** of your Mac password in a separate local Keychain item. Both processes run as you. Local builds have ad hoc signatures and no trusted distribution identity.
+- Any process running as your account that can reach the control socket can request an unlock. The helper checks the user ID. It does not authenticate the requesting app. A lease controls time and leaves apps, files and desktop actions unrestricted.
+- AutoFill checks the Apple panel displaying the field. It cannot establish the intent of the app that asked for authentication. Cancel unexpected prompts, including ones already filled. Pausing AutoFill does not erase a value already delivered to macOS.
+- The screen unlock path uses focused keyboard events. A focus change between a check and delivery can still expose input. Timeouts and a restart marker reduce exposure, but a stuck process or OS failure can delay relocking.
 
-The helper runs in the active desktop session for its account. Before password input it checks the system loginwindow executable path, Apple's code signature, secure-field role, focus and display state. It never intentionally types into a generic window or unverified target. Focus and event delivery remain separate operations; a check cannot eliminate every race.
+Read the [defensive review](docs/SECURITY-AUDIT.md) and [validation evidence](docs/VALIDATION.md) for the exact guarantees and gaps.
 
-## Credential handling
+## If something looks wrong
 
-Local setup verifies the password against the local account, then writes a non-synchronizing Keychain item. Apple's legacy ACL creation defaults to trusting the creating application. Automated reads disable Keychain interaction so they cannot display an unseen permission prompt. No password-bearing command, response, configuration file, diagnostic or clipboard operation exists.
+1. Cancel unexpected prompts. Stop the requesting task. Use the local AutoFill settings to pause that feature. On the Mac, choose **Pause unlocking and lock** when it is safe to interrupt all desktop work.
+2. Verify the screen is locked independently. If necessary use macOS’s Lock Screen command. A command timeout or missing lease is inconclusive.
+3. From a trusted session, review both app permissions, startup settings and saved items. Follow [removal and recovery](docs/TROUBLESHOOTING.md). If exposure is possible, change the login password using macOS and review the account before enrolling again.
+4. Preserve only sanitized details. Never share passwords, lease tokens, Keychain exports, raw diagnostic folders, process dumps, account information or screenshots of authentication prompts.
 
-Mutable byte buffers are cleared, but Swift strings and framework copies prevent a guarantee of complete memory zeroization. Do not collect process dumps during enrollment or unlock. Do not attach Keychain exports, runtime directories, screenshots containing secrets, account identifiers or authentication logs to issues.
+## Report privately
 
-## Failures
+Use [GitHub private vulnerability reporting](https://github.com/numeono/mac-session-helper/security/advisories/new). Include the app and OS versions, which feature was enabled, the expected behavior, what happened and whether the screen remained unlocked. Use sample values only. Keep sensitive details out of public issues.
 
-A persistent latch is written before input. An unsuccessful attempt leaves it set; only successful local setup or a verified successful attempt clears it. Missing target information causes a stop. Display-only failures before credential use do not initiate a password attempt.
-
-Leases are bounded and the helper relocks after the final lease it owns ends. A timer handles idle/expired leases, including modal setup. Bounded waits process system events and reject reentrant mutations during unlock. A hung OS service or a stopped helper can still delay enforcement; an independently enforcing watchdog is not implemented. Do not promise an absolute lock deadline under arbitrary process or OS failure.
-
-macOS handles FileVault and account sign-in. The helper starts as a user Aqua LaunchAgent when macOS starts the desktop session, including after a reboot. It unlocks that session's screen.
-
-## Reporting and disclosure
-
-Report security findings privately through [GitHub Security Advisories](https://github.com/numeono/mac-auto-unlock/security/advisories). Include the helper version, macOS version and sanitized reproduction steps. Keep exploit details out of public issues. Never include passwords, secret exports or raw memory dumps.
-
-The [audit report](docs/SECURITY-AUDIT.md) describes the review scope, known risks and outstanding validation. It is an implementation review by the development assistant, not an independent penetration test or security certification.
+The latest alpha is the review target. There is no production support or security certification. Source updates require review and an attended migration. There is no live binary update feed for this release.

@@ -1,3 +1,5 @@
-# Icon provenance
+# Icon source
 
-The icon was created for the project in SceneKit using original 3D geometry and screen artwork. `AppIcon.png` is the 1024 × 1024 master with transparent corners. `AppIcon.icns` packages sizes from 16 to 1024 pixels for the macOS app.
+The current mark is an open shackle above three password dots. The menu bar draws it as a monochrome macOS template. The two apps use the same blue tile and the same geometry.
+
+[SessionMark.swift](../Shared/SessionMark.swift) defines the shape. [Icon.swift](../scripts/Icon.swift) draws the tile and renders each target size directly with Core Graphics. Run `scripts/make-icon.sh` on macOS to regenerate the transparent 1024-pixel PNG and the 10-size ICNS file. Both are original project artwork under the repository license.

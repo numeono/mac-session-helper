@@ -46,6 +46,8 @@ check(!focus.observe(true, at: 2.4), "Brief focus must not authorize typing")
 check(!focus.observe(false, at: 2.45), "Focus loss must reset stability")
 check(!focus.observe(true, at: 3), "Regained focus must wait again")
 check(focus.observe(true, at: 3.5), "Stable secure focus should proceed")
+check(!focus.observe(true, at: 30), "An observation gap must restart stability")
+check(focus.observe(true, at: 30.5), "The next continuous interval may qualify")
 print("PASS: delayed focus, unstable focus, and continuous stability window")
 
 var display = DisplayReadiness()
@@ -56,3 +58,37 @@ check(!display.observe(awake: false, at: 11.95), "Returning to sleep must reset 
 check(!display.observe(awake: true, at: 12), "A second wake must settle again")
 check(display.observe(awake: true, at: 14), "Continuously awake display should be ready")
 print("PASS: asleep display, wake settling, and sleep during settling")
+
+leases.requestLock()
+check(leases.shouldRelock && leases.leases.isEmpty, "An unconfirmed lock must revoke access and remain pending")
+rejects { try leases.renew(token: "0", ttl: 30, now: 1) }
+rejects { try leases.begin(token: "new", ttl: 30, now: 1) }
+leases.clear()
+let clock = TaskClock()
+try leases.begin(token: "short", ttl: 30, now: clock.seconds(at: clock.start))
+leases.ownsUnlock = true
+leases.expire(now: clock.seconds(at: clock.start + .milliseconds(29_999)))
+check(!leases.shouldRelock, "Lease ended too early")
+leases.expire(now: clock.seconds(at: clock.start + .seconds(600)))
+check(leases.shouldRelock, "A long time gap must expire a lease")
+print("PASS pending relock revocation, blocked grants and elapsed-time expiry")
+
+let sample: [String: Any] = ["kCGSSessionUserIDKey": 501, "kCGSessionLoginDoneKey": true,
+                            "kCGSSessionOnConsoleKey": true, "CGSSessionUniqueSessionUUID": "test"]
+check(SessionState.decode(sample)?.locked == false, "Unlocked state omits lock flag")
+var locked = sample
+locked["CGSSessionScreenIsLocked"] = true
+check(SessionState.decode(locked)?.locked == true, "Locked state must survive decoding")
+for key in sample.keys {
+    var partial = sample
+    partial.removeValue(forKey: key)
+    check(SessionState.decode(partial) == nil, "Missing session attribute must reject")
+}
+for (key, value) in [("kCGSSessionUserIDKey", -1 as Any), ("kCGSSessionUserIDKey", true as Any),
+                     ("CGSSessionScreenIsLocked", "unknown" as Any),
+                     ("CGSSessionUniqueSessionUUID", "" as Any)] {
+    var invalid = sample
+    invalid[key] = value
+    check(SessionState.decode(invalid) == nil, "Malformed session field accepted")
+}
+print("PASS both features use the same console, lock and account parsing rules")

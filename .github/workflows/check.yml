@@ -5,8 +5,17 @@ permissions:
 jobs:
   macos:
     runs-on: macos-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-      - run: zsh test.sh
-      - run: zsh build.sh
-      - run: zsh -n build.sh install.sh test.sh
+        with:
+          persist-credentials: false
+      - name: Check scripts
+        run: |
+          for file in build.sh install.sh test.sh; do zsh -n "$file"; done
+          for file in scripts/*.sh Tests/AutoFill/entry.sh; do bash -n "$file"; done
+          python3 -m compileall -q scripts Tests mac-session
+      - name: Run offline checks with synthetic input
+        run: zsh test.sh
+      - name: Verify the local bundle before and after archiving
+        run: scripts/stage-local.sh

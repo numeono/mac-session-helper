@@ -1,119 +1,71 @@
-# Mac Auto Unlock
+<img src="assets/AppIcon.png" width="96" alt="Open lock with three password dots">
 
-<img src="assets/AppIcon.png" width="112" alt="A display with an open padlock and a compact silver desktop">
+# Mac Session Helper
 
-Mac Auto Unlock unlocks the screen on your Mac mini so Codex can use desktop apps. When the last desktop task releases access, the helper locks the screen again.
+**Source alpha · macOS 14+ · Apple silicon tested · MIT**
 
-The helper resumes after a restart or macOS update when your desktop session comes back. You can leave the screen locked between tasks, even on a Mac mini without an attached keyboard or monitor.
+Mac Session Helper is a menu bar app for a Mac that already has a signed-in user. It can unlock the screen for a desktop task, lock it again afterward, and fill your Mac login password in supported macOS prompts. You can enable either feature independently.
 
-**Alpha, v1.0.6. Use at your own risk.** Keep a way to reach the Mac and lock or unlock it yourself. Review the known limitations before enrolling your login password.
+> [!WARNING]
+> This is experimental software for a dedicated Mac you control. Each enabled feature stores a usable copy of your login password. Any program running as you with access to the local control socket can request an unlock. A genuine macOS prompt can come from an app you don’t trust. **Cancel unexpected prompts, even when the password is already filled.** Read the [security review](docs/SECURITY-AUDIT.md) before enrolling.
 
-- The helper stores the login password in the local Keychain. Processes running as your user can request an unlock, and focus can change between the helper's final check and simulated keyboard input.
-- Display wake has failed intermittently. In one test, a task lost its lease and the desktop stayed unlocked until an explicit lock. Check the locked state after each task.
-- Live testing covers one Apple Silicon Mac mini. Unattended operation, other hardware and independent security review are still pending.
+[Get the source alpha](https://github.com/numeono/mac-session-helper/releases/tag/v2.1.0-alpha.1) · [Setup and recovery](docs/TROUBLESHOOTING.md) · [Migration](docs/MIGRATION.md) · [Test evidence](docs/VALIDATION.md)
 
-See the [validation record](docs/VALIDATION.md) for test results and the [security review](docs/SECURITY-AUDIT.md) for open risks.
+## How it works
 
-## Boundaries
+![The coordinator checks a timed desktop request and uses its own Keychain item. The companion checks an Apple password panel and uses a separate item.](docs/how-it-works.svg)
 
-- If macOS pauses at FileVault or asks you to sign in, complete that step to start the desktop session.
-- No automatic login, system daemon, network listener, telemetry or updater is installed.
-- The CLI never accepts or returns a password. Enrollment happens in the app's secure field.
-- A failed password attempt blocks further attempts until successful local enrollment. Never delete the latch to retry.
-- Any process running as the same user can request access. This does not protect against malware running as that account.
+**Screen unlocking** gives a task a temporary claim on the desktop, called a lease. If the helper unlocked the screen, it relocks after the last lease ends or expires. A desktop you opened yourself stays open when a task ends. The separate 15-minute idle lock still applies. FileVault, account sign-in and the first login after startup stay with macOS.
 
-Read [SECURITY.md](SECURITY.md) before using the helper. Focus checks and synthetic keyboard input are not atomic, and Swift cannot guarantee that every transient password copy is wiped from memory.
+**Password AutoFill** runs in a separate embedded app. It waits for an empty, focused password field in a recognized Apple system panel on an unlocked desktop. It fills the field directly and leaves the decision to you. It never clicks OK. Coverage depends on the macOS version, language and panel layout. The current matcher expects the English placeholder `Password`.
 
-## Headless setup requirements
+Use Apple Passwords for websites. This project includes no Safari extension, web form filler, generic password service or automatic administrator approval.
 
-On a headless Mac, keep a way to reach the desktop if macOS stops at a startup prompt or you need to restore permissions or update the password.
+## Try the alpha
 
-An Aqua LaunchAgent starts the helper when macOS starts the account's desktop session. An SSH connection alone does not create that session. The helper needs to be able to wake the display and verify the password field. Operation with every monitor, display adapter and remote-access configuration has not been verified.
+This release includes source code. It has no prebuilt installer or active update feed. Building the local version uses ad hoc signing. Rebuilding can invalidate both permissions and saved credentials. Keep a way to sign in locally and recover the Mac.
 
-The app declares macOS 14.0 as its minimum. Live testing covers one Apple Silicon Mac mini on macOS 27.2 and 27.2.1. The helper unlocked and relocked the desktop after the 27.2.1 update and restart. See the [validation record](docs/VALIDATION.md).
-
-## Build and install
-
-Build this alpha from source. You need Git, Xcode Command Line Tools with the macOS SDK and Swift compiler, and Python 3. The installer uses `/usr/bin/python3`.
-
-Run as the logged-in user, without sudo:
+Use a current Xcode or Command Line Tools installation with Swift, Python 3.9+ and a graphical login. Run these commands inside the extracted source folder.
 
 ```sh
-git clone https://github.com/numeono/mac-auto-unlock.git
-cd mac-auto-unlock
+zsh install.sh --check
 zsh test.sh
-zsh install.sh
-export PATH="$HOME/.local/bin:$PATH"
-mac-session status
+scripts/stage-local.sh
 ```
 
-Add `~/.local/bin` to your shell's PATH if needed, or invoke `~/.local/bin/mac-session` directly. Installation starts the helper for the current graphical session and registers it to start at future logins.
+The check lists existing installations. Staging creates and checks an archive in `build/staged/` without starting either app. **Already using Mac Auto Unlock, Mac Session Helper or standalone Sensitive Fields AutoFill?** Follow the [attended migration guide](docs/MIGRATION.md). Avoid installing a second copy.
 
-New installations place the app at `~/Applications/Mac Auto Unlock.app`, the client at `~/.local/bin/mac-session`, and the Aqua LaunchAgent at `~/Library/LaunchAgents/local.mads.MacSessionHelper.plist`. The installer reuses `~/Applications/Mac Session Helper.app` when upgrading an existing installation at that path.
+On a **clean test account**, run `zsh install.sh` as the signed-in user. It builds locally, installs the app in `~/Applications`, places the client in `~/.local/bin` and registers a per-user LaunchAgent. Open **Mac Session Helper** from Applications or its menu bar icon.
 
-The default build is ad-hoc signed. A rebuild may require removing and re-adding the installed app in Privacy & Security → Device Control and Data Access, plus local password enrollment. On older macOS versions this permission is named Accessibility. For development with an existing code-signing identity, set `SIGNING_IDENTITY` when building. No signing certificate or private key is bundled.
+1. Choose **Screen unlocking…** or **Password AutoFill…**. Set up only the feature you intend to use.
+2. Grant Accessibility access to the matching installed app if you accept the risk. Newer systems may call this **Device Control and Data Access**. The embedded app appears as **Sensitive Fields AutoFill**.
+3. Enter your current Mac login password in the labeled field when it says **Ready to type**. Dots show typing progress. Choose **Save and enable** or press Return. Never put the password in a terminal, issue or chat.
+4. Check each feature separately. The menu controls screen unlocking. **Password AutoFill…** controls its own pause, removal and startup settings. Pausing one leaves the other unchanged.
 
-For first-time setup:
+<p>
+  <img src="docs/unlock-example.png" width="48%" alt="Light appearance of Screen unlocking with a masked example">
+  <img src="docs/autofill-example.png" width="48%" alt="Dark appearance of Password AutoFill with a masked example">
+</p>
 
-1. Open the installed app in `~/Applications`. Grant that exact app Device Control and Data Access, or Accessibility on older macOS versions.
-2. Choose Password setup in its status window. Enter the Mac login password locally and dismiss the success message. Never put the password in a command, script, issue or agent conversation.
-3. Check `mac-session status`. Confirm `accessibility`, `credential_saved`, `eligible_session` and `enabled` are true, and `attempt_blocked` is false. `credential_saved` only proves that an entry exists; it does not prove the current app can read it.
-4. While unlocked and with no other desktop tasks, run `mac-session test-cycle`. This deliberately locks, unlocks and relocks the desktop. Have a recovery path ready.
-5. Test a separate task from a locked desktop and verify actual app access, lease release and the final locked state. Also test your normal display-sleep condition before using the helper remotely.
+*Setup examples use synthetic input. The screens showing a password field are part of the app. A macOS approval panel looks different.*
 
-A build passing unit tests is not proof of successful desktop unlocking. See [troubleshooting](docs/TROUBLESHOOTING.md) if setup or a live test fails.
+## Use a desktop lease
 
-## Task use
-
-Before the first native computer-use call for a desktop or browser task, run `mac-session desktop-status`. The helper can report the lock state while the display is asleep. Desktop automation may report a missing window or expose part of the Finder interface while the screen is locked. If windows disappear during a task, check `desktop-status` again before retrying or switching browsers. Shell-only tasks can run with the screen locked.
-
-`desktop-status` is read-only. It returns the usual `status` fields plus `desktop_state` and `next_step`. The state is `locked`, `unlocked`, `unavailable` (the helper or eligible session is unavailable), or `unknown` (the helper could not determine the lock state). `ok: true` means the status request succeeded. Use `desktop_state` to decide how to proceed. On older clients, use `mac-session status` and check `eligible_session` and `locked` directly.
-
-When the helper is ready, acquire a lease for authorized desktop work. If `desktop_state` is `locked`, a successful `begin` unlocks the current session. Use your usual computer-use tools after `begin` succeeds. If the state is `unavailable` or `unknown`, resolve the reported condition before attempting a helper unlock.
+The client prints JSON. Check `ok` and retain the lease identifier from `begin`. If `~/.local/bin` isn’t on your path, use `~/.local/bin/mac-session`.
 
 ```sh
 mac-session desktop-status
-mac-session begin --seconds 900
-mac-session renew LEASE_FROM_BEGIN --seconds 900
-mac-session end LEASE_FROM_BEGIN
+mac-session begin --seconds 300
+# Do the authorized desktop work. Replace LEASE_ID with the returned identifier.
+mac-session end LEASE_ID
+mac-session desktop-status
 ```
 
-Each command returns JSON and exits nonzero on failure. Check `ok` before continuing. In a successful `begin` response, `unlocked` means the desktop was locked when the request began; it is false when the desktop was already unlocked. Save the returned lease. Renew only while actively working and end before waiting for a user or finishing.
+- Check `desktop_state` before using desktop tools. Stop if it is `unknown` or `unavailable`. Shell-only work needs no lease.
+- Request 30–900 seconds. Up to 16 tasks can overlap. Use `mac-session renew LEASE_ID --seconds 300` only while actively working. Repeated renewals can extend access beyond 15 minutes.
+- Put `end` in your cleanup path, including on errors. If `begin` unlocked the desktop and no other task remains, verify `locked=true` and `active_tasks=0`. An expired or missing lease does not establish that the screen locked.
+- `mac-session pause` disables future unlocking and requests an immediate lock. `mac-session lock` revokes current leases and requests a lock. Both can interrupt work. Resume from the menu. See [recovery steps](docs/TROUBLESHOOTING.md) for a blocked attempt.
 
-Each concurrent task needs its own lease, which lasts 30 to 900 seconds. Ending the last lease locks only a desktop the helper unlocked. A manual lock revokes leases; renewal cannot unlock again.
+## Development
 
-Put lease release in your task's cleanup path and read `status` afterward. When the helper unlocked the desktop and no other task remains, verify `locked=true` and `active_tasks=0`. A missing-lease error does not prove that the desktop is locked. See [troubleshooting](docs/TROUBLESHOOTING.md) for recovery without interrupting other work.
-
-`mac-session pause` disables unlocking and locks. Resume from the local menu. `mac-session lock` locks immediately. `mac-session setup` explicitly opens local enrollment. `mac-session wake-check` only requests and checks display wake; it does not retrieve or type the password, unlock the session, or clear the failure latch.
-
-The helper also has a 15-minute idle lock. It leaves native energy and password-grace settings unchanged. Leases are never restored after a restart. A same-session recovery marker allows a restarted helper to relock a desktop it previously unlocked.
-
-## Testing
-
-`test.sh` runs desktop-status, session/lease policy, protocol validation, stable-focus/display-readiness, modal-loop and trusted-process tests. The signature test checks the system loginwindow when available. `zsh test.sh --live-display` additionally sleeps and wakes the actual display without reading or typing a credential. Do not run it during someone else's desktop task.
-
-`Tests/runtime_protocol.py` checks only malformed requests and status against an installed helper; it never requests unlocking. `Tests/protocol_test.py` is an older pre-enrollment test and refuses to run after enrollment.
-
-Full release verification must also cover real awake and display-asleep unlocks, concurrent leases, expiry, manual lock revocation, crash recovery, local setup failures and account/session changes.
-
-## Removal and recovery
-
-Run `mac-session pause` first, then unload the user LaunchAgent:
-
-```sh
-launchctl bootout "gui/$(id -u)/local.mads.MacSessionHelper"
-```
-
-Move the installed app, client and LaunchAgent to Trash. Runtime files live under `~/Library/Application Support/MacSessionHelper`. Installer backups live under `~/Library/Application Support/MacSessionHelperBackups` and are never committed.
-
-If desired, remove only the `Mac Session Helper (local session only)` item in Keychain Access. Never delete the login Keychain or unrelated items. The installer does not modify TCC permissions, FileVault or credentials.
-
-## Provenance and release status
-
-The approach was informed by [BLEUnlock](https://github.com/ts1/BLEUnlock), but this is a separate implementation with task leases and additional target checks. No upstream source file is vendored. It uses Apple's private lock API and deprecated Keychain ACL APIs, so compatibility is not guaranteed across macOS versions.
-
-The project is available under the [MIT license](LICENSE). The app uses [original icon artwork](assets/PROVENANCE.md). Developer ID signing, notarization and release packaging are still pending.
-
-## Contributions and bug reports
-
-See [CONTRIBUTING.md](CONTRIBUTING.md) for development checks and bug reports. For security findings, follow [SECURITY.md](SECURITY.md).
+The [validation record](docs/VALIDATION.md) separates automated checks from live observations on the preceding build. See [the security model](SECURITY.md), [signed update design](docs/UPDATES.md), [contributing guide](CONTRIBUTING.md), [icon source](assets/PROVENANCE.md) and [license](LICENSE).

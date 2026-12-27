@@ -1,31 +1,33 @@
 # Setup and recovery
 
-Start with `mac-session desktop-status`. After a reboot, the helper resumes when macOS brings back your desktop session. If macOS pauses at FileVault or asks you to sign in, complete that step first.
+Start with `~/.local/bin/mac-session desktop-status`. Use the Mac's own screen lock and sign-in controls if you cannot verify the session. The helper requires an existing graphical login and access to the local Keychain. Keep a direct recovery path for a headless Mac.
 
-| Symptom | Next step |
+| Symptom | What to do |
 | --- | --- |
-| Computer Use reports `cgWindowNotFound`, no windows, or timeouts | Check `desktop_state`. If it is `locked` and the helper is ready, run `mac-session begin --seconds 900` for the authorized task, then retry Computer Use. If it is `unlocked`, investigate the app or Computer Use connection. |
-| Cannot connect to the helper | Confirm the account has completed its graphical login. Check `launchctl print "gui/$(id -u)/local.mads.MacSessionHelper"`. The installed app and LaunchAgent must belong to that account. |
-| `eligible_session=false` | Return to the intended logged-in console account. SSH access alone is insufficient. Do not bypass the session check. |
-| `accessibility=false` | Grant the app in `~/Applications` its permission. Look for `Mac Auto Unlock.app` on a new installation or `Mac Session Helper.app` on an upgraded installation at the original path. After a rebuild, an enabled-looking stale entry may need removal and re-addition. Complete any macOS authentication yourself, then check runtime status again. |
-| `credential_saved=true`, but the credential cannot be read | Open Password setup locally and enroll again. A saved entry can belong to an older signing identity. Never export or retrieve the password through a script. |
-| `attempt_blocked=true` | Unlock manually and complete successful local Password setup. Do not delete the latch, repeatedly retry the password, or disable target verification. |
-| Display wake fails before password input | Run `mac-session wake-check` to test wake without reading or typing the password. Wake remains intermittent in 1.0.6. If it still fails, recover the desktop manually. Do not build an unlimited retry loop. |
-| Secure login field cannot be verified | Stop and unlock manually. Do not substitute coordinates or type into an unverified window. |
-| `setup_open=true` | Finish or dismiss local setup before starting a task. |
-| `enabled=false` | Resume from the helper's local menu if you intend to enable task access. |
-| Lease is missing or expired | Read status and stop using the revoked lease. Manual locking, expiry or a helper restart can invalidate leases. Do not assume the desktop relocked. If this was your exclusive task, the desktop is unlocked, and `active_tasks=0`, use `mac-session lock` and verify `locked=true`. Do not lock over another person's or task's work. |
+| No connection or no windows | Check that the account completed login, then check `launchctl print "gui/$(id -u)/local.mads.MacSessionHelper"`. SSH alone does not start a desktop. |
+| `desktop_state` is `unknown` or `unavailable` | Do not start desktop work. Check the intended console user, helper, permissions and physical display. |
+| `accessibility=false` or AutoFill says **Access needed** | Verify the installed path in System Settings under Privacy & Security. Refresh only the intended entry if it is stale after a rebuild. The coordinator and nested AutoFill app need independent grants. [Migration](MIGRATION.md) lists both paths. |
+| No password input appears | Open the feature from the menu bar. Complete its permission step. Click the labeled field and wait for **Ready to type**. The field is hidden after AutoFill enrollment. Confirm you are looking at the correct app before typing. |
+| No dots in a system panel | Check **Password AutoFill…**, **AutoFill on** and the startup checkbox. A different language, nonempty field, unexpected account, changed layout or unsupported host is a reason to skip. Never ask the helper to type into an arbitrary window. |
+| `credential_saved=true` but an unlock failed | This flag reports an enrollment record. It cannot confirm that the stored password still matches the account or that Keychain will allow a read. Use local recovery below. |
+| `attempt_blocked=true` | Stop automatic attempts. Unlock manually and complete local **Screen unlocking…** setup. Leave the failure marker intact. |
+| Wake or secure focus failed | `mac-session wake-check` checks display wake without reading or entering the password. If a secure target cannot be verified, recover manually. |
+| A lease expired or disappeared | Stop the task. Check final status. If the helper had unlocked the desktop, no other task or person is working and the screen is still open, use `mac-session lock` and verify. |
+| `relock_pending=true` | A lock has not been confirmed. Stop work and check the Mac directly. If needed, lock in macOS and verify the result. |
+| `setup_open=true` or an update is pending | Finish or cancel the local dialog and allow existing tasks to release their leases. Check the state again. |
+| Two AutoFill apps or no background startup | Quit the standalone copy and disable its separate login item. Check the nested app's **Start AutoFill with Mac Session Helper** preference. Allow a previous companion to exit before reopening the main app. |
 
-## Updating a development installation
+## Keychain recovery
 
-Finish all active desktop tasks and close Password setup. Review the incoming changes, run `git pull --ff-only`, then `zsh test.sh` and `zsh install.sh`. The installer creates a local backup of an existing app and LaunchAgent under `~/Library/Application Support/MacSessionHelperBackups`.
+For a password change, use **Screen unlocking…** to verify and replace the coordinator's item. Open **Password AutoFill…**, pause, select **Forget password…**, then enroll again. Neither process updates the other.
 
-Ad-hoc signing can change the app's identity after a rebuild. Recheck Accessibility and credential access, then repeat live tests. A successful installation alone does not establish working unlocks. Do not rebuild a working installation merely to inspect its status.
+If a different ad hoc signature owns an existing entry, the alpha may decline to read, overwrite or remove it. Prefer restoring the exact original build and using its local removal action. Otherwise, review the relevant item in Keychain Access with the account owner. Distinguish **Mac Session Helper — Screen unlocking** from **Mac Session Helper — Password AutoFill** and from legacy items. Remove only the item you intend to retire. Avoid exporting credentials, weakening the access list or deleting an entire Keychain.
 
-## Useful diagnostics
+## Remove the helper
 
-For a bug report, include the helper version, macOS version, Mac model, whether a display was connected or asleep, the command name, its sanitized response and the final locked state. State whether another person, task or remote session was active. Include the exact order of events.
+1. Finish tasks and confirm the owner can access the Mac independently. Quit any setup in progress. In AutoFill settings, turn off startup, pause and forget its password. From the main menu, choose **Forget unlock password…** if enrolled. Forgetting a current item leaves legacy items untouched.
+2. Unload the user's LaunchAgent with `launchctl bootout "gui/$(id -u)/local.mads.MacSessionHelper"`. Confirm both processes have stopped. If the service is already absent, verify the installed paths before proceeding.
+3. Remove only the matching Accessibility grants in System Settings. Move `~/Applications/Mac Session Helper.app`, `~/Library/LaunchAgents/local.mads.MacSessionHelper.plist` and `~/.local/bin/mac-session` to Trash if they belong to this installation.
+4. Review the private `~/Library/Application Support/MacSessionHelper` directory, earlier Keychain items and backups separately. Preserve any rollback materials you still need. Removing application files alone does not remove saved Keychain items.
 
-Runtime diagnostics live under `~/Library/Application Support/MacSessionHelper`. The helper writes stage information to `last-unlock.json`, `last-wake.json` and `last-setup.json`. Inspect and redact relevant fields before reporting them. Do not upload the whole runtime directory, raw authentication logs, passwords, Keychain exports or screenshots with unrelated private information.
-
-Report security findings through the private channel described in [SECURITY.md](../SECURITY.md).
+**For an attended check only**, `mac-session test-cycle` intentionally locks, unlocks and relocks the desktop. Ensure no other task is active and the owner is present with a way to unlock afterward. Never use a privileged action as an AutoFill test.

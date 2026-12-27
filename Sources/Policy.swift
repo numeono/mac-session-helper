@@ -1,30 +1,20 @@
 import Foundation
 
-struct SessionState {
-    let uid: UInt32
-    let loginDone: Bool
-    let onConsole: Bool
-    let identity: String
-    let locked: Bool
-
-    func eligible(uid expected: UInt32, identity expectedIdentity: String) -> Bool {
-        expected != 0 && uid == expected && loginDone && onConsole &&
-        !identity.isEmpty && identity == expectedIdentity
-    }
-}
-
 struct LeaseBook {
     static let maximumTTL: Double = 900
     var leases: [String: Double] = [:]
     var ownsUnlock = false
+    private(set) var lockPending = false
 
     mutating func begin(token: String, ttl: Double, now: Double) throws {
+        guard !lockPending else { throw SessionError.lockFailed }
         guard ttl.isFinite, ttl >= 30, ttl <= Self.maximumTTL else { throw SessionError.invalidTTL }
         guard leases.count < 16 else { throw SessionError.tooManyTasks }
         leases[token] = now + ttl
     }
     mutating func renew(token: String, ttl: Double, now: Double) throws {
         guard let expiry = leases[token], expiry > now else { throw SessionError.unknownLease }
+        guard !lockPending else { throw SessionError.lockFailed }
         guard ttl.isFinite, ttl >= 30, ttl <= Self.maximumTTL else { throw SessionError.invalidTTL }
         leases[token] = now + ttl
     }
@@ -34,18 +24,40 @@ struct LeaseBook {
     mutating func expire(now: Double) {
         leases = leases.filter { $0.value > now }
     }
-    var shouldRelock: Bool { ownsUnlock && leases.isEmpty }
-    mutating func clear() { leases.removeAll(); ownsUnlock = false }
+    // Revoke first. A failed lock must never leave valid access behind.
+    mutating func requestLock() {
+        leases.removeAll()
+        lockPending = true
+    }
+    var shouldRelock: Bool { lockPending || (ownsUnlock && leases.isEmpty) }
+    mutating func clear() {
+        leases.removeAll()
+        ownsUnlock = false
+        lockPending = false
+    }
+}
+
+// A sleeping Mac must not extend a task's access. ContinuousClock also
+// avoids changing lease durations when the wall clock is adjusted.
+struct TaskClock {
+    let start: ContinuousClock.Instant
+    init(start: ContinuousClock.Instant = .now) { self.start = start }
+    func seconds(at instant: ContinuousClock.Instant = .now) -> TimeInterval {
+        let delta = (instant - start).components
+        return Double(delta.seconds) + Double(delta.attoseconds) / 1e18
+    }
 }
 
 enum SessionError: String, Error {
+    case settings = "Could not save local settings. Verify the helper before relying on it."
+    case updating = "An update is waiting to restart. Try again after Mac Session Helper reopens."
     case invalidTTL = "Lease duration must be 30 to 900 seconds."
     case tooManyTasks = "Too many active desktop tasks."
     case unknownLease = "Lease is missing or expired. Start a new task explicitly."
     case unsafeSession = "No eligible, already logged-in console session."
-    case notConfigured = "Complete Mac Auto Unlock setup locally first."
-    case disabled = "Unlocking is paused. Resume it locally in Mac Auto Unlock."
-    case accessibility = "Grant Accessibility access to Mac Auto Unlock in System Settings."
+    case notConfigured = "Complete Mac Session Helper setup locally first."
+    case disabled = "Unlocking is paused. Resume it locally in Mac Session Helper."
+    case accessibility = "Grant Accessibility access to Mac Session Helper in System Settings."
     case credential = "The local Keychain credential is unavailable. Open local setup."
     case inputTarget = "Could not verify the loginwindow password field. No password was typed."
     case displayWake = "The display did not become ready for input. No password was typed."
@@ -58,7 +70,10 @@ enum SessionError: String, Error {
 // Require continuous focus, restarting the stability window on any loss.
 struct StableFocus {
     private var since: Double?
+    private var lastObservation: Double?
     mutating func observe(_ focused: Bool, at now: Double) -> Bool {
+        defer { lastObservation = now }
+        if let lastObservation, now - lastObservation > 1 { since = nil }
         guard focused else { since = nil; return false }
         if since == nil { since = now }
         return now - since! >= 0.5

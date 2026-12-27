@@ -10,3 +10,14 @@ __pycache__/
 *.mobileprovision
 .env*
 .codex/
+/.dependencies/
+*.pem
+*.keychain
+*.keychain-db
+*.provisionprofile
+*.app/
+*.dSYM/
+*.xcarchive/
+*.zip
+*.dmg
+*.pkg

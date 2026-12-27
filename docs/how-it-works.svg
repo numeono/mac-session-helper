@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="860" height="482" viewBox="0 0 860 482" role="img" aria-labelledby="title desc">
+  <title id="title">Mac Session Helper runs two independent features</title>
+  <desc id="desc">A desktop task requests a timed lease. The coordinator verifies the locked session, reads its own local Keychain item, and relocks after the last task if it unlocked the screen. Separately, AutoFill checks a supported Apple password panel on the unlocked desktop, reads its own item and fills the field. Only the user should approve the action.</desc>
+  <style>
+    text { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; text-anchor: middle; fill: #142239 }
+    .title { font-weight: 650; font-size: 23px }
+    .small { fill: #44556e; font-size: 16px }
+    .label { font-size: 18px; font-weight: 600 }
+    .blue { fill: #1458b2 }
+    .teal { fill: #00695f }
+    .route { fill: none; stroke: #7a8ba5; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round }
+    .card { fill: #fff; stroke: #d9e0eb; stroke-width: 1.5 }
+  </style>
+  <defs>
+    <g id="arrow" class="route"><path d="M0 0v21m-5-5 5 5 5-5"/></g>
+    <g id="key" stroke="currentColor" fill="none" stroke-width="2" stroke-linejoin="round" stroke-linecap="round">
+      <circle cx="0" cy="0" r="5.5"/><path d="M6 0h14m-6 0v4m5-4v4"/>
+    </g>
+  </defs>
+  <rect width="860" height="482" rx="25" fill="#f5f8fc"/>
+  <text class="title" x="430" y="39">Mac Session Helper</text>
+  <text class="small" x="430" y="64">One menu bar app, two separate permissions</text>
+  <path class="route" d="M430 80v10H229a10 10 0 0 0-10 10v9m211-19h201a10 10 0 0 1 10 10v9"/>
+  <rect x="24" y="108" width="390" height="76" rx="14" class="card"/>
+  <rect x="446" y="108" width="390" height="76" rx="14" class="card"/>
+  <text class="label" x="219" y="139">A task requests desktop access</text>
+  <text class="small" x="219" y="164">30–900 seconds per lease</text>
+  <text class="label" x="641" y="139">A macOS password prompt opens</text>
+  <text class="small" x="641" y="164">The desktop must be unlocked</text>
+  <use href="#arrow" x="219" y="190"/><use href="#arrow" x="641" y="190"/>
+  <rect x="24" y="218" width="390" height="126" rx="14" fill="#e1eeff" stroke="#b6d5fb"/>
+  <rect x="446" y="218" width="390" height="126" rx="14" fill="#dcf4ed" stroke="#a8ddd1"/>
+  <text class="title blue" x="219" y="250">Screen unlocking</text>
+  <text class="small" x="219" y="277">Checks the session and login screen</text>
+  <text class="title teal" x="641" y="250">Password AutoFill</text>
+  <text class="small" x="641" y="277">Checks the Apple panel and secure field</text>
+  <rect x="96" y="294" width="246" height="34" rx="17" fill="#fff"/>
+  <rect x="518" y="294" width="246" height="34" rx="17" fill="#fff"/>
+  <use href="#key" x="128" y="310" color="#1458b2"/>
+  <use href="#key" x="548" y="310" color="#00695f"/>
+  <text class="small blue" x="237" y="317">Unlock Keychain item</text>
+  <text class="small teal" x="659" y="317">AutoFill Keychain item</text>
+  <use href="#arrow" x="219" y="350"/><use href="#arrow" x="641" y="350"/>
+  <rect x="24" y="378" width="390" height="82" rx="14" class="card"/>
+  <rect x="446" y="378" width="390" height="82" rx="14" class="card"/>
+  <text class="label" x="219" y="410">If locked, unlock for the task</text>
+  <text class="small" x="219" y="436">Relock when the last task ends</text>
+  <text class="label" x="641" y="410">Fill the empty field once</text>
+  <text class="small" x="641" y="436">You review and approve or cancel</text>
+</svg>

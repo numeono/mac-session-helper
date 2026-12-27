@@ -6,6 +6,11 @@ check(accepts("{\"command\":\"status\"}\n"), "Status must be accepted")
 check(accepts("{\"command\":\"begin\",\"seconds\":30}\n"), "Valid bounded lease rejected")
 check(accepts("{\"command\":\"renew\",\"seconds\":900,\"lease\":\"A4B694A3-4619-4C49-A06B-737FE1B4291B\"}\n"), "Valid renewal rejected")
 for text in [
+    "{\"command\":\"status\",\"command\":\"status\"}\n",
+    "{\"command\":\"begin\",\"seconds\":30,\"seconds\":60}\n",
+    "{\"command\":\"begin\",\"seconds\":30.5}\n",
+    "{\"command\":\n\"status\"}",
+    "{\"command\":\"status\"}\n\n",
     "{\"command\":\"status\"}",
     "{\"command\":\"begin\",\"seconds\":true}\n",
     "{\"command\":\"begin\",\"seconds\":\"60\"}\n",

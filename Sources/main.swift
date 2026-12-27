@@ -5,7 +5,8 @@ import Security
 import OpenDirectory
 import Darwin
 
-let appID = "local.mads.MacSessionHelper"
+let appID = Companion.installed.parentID
+let appVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "Unknown"
 let fm = FileManager.default
 let base = fm.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/MacSessionHelper")
 let socketPath = base.appendingPathComponent("control.sock").path
@@ -13,16 +14,9 @@ let configURL = base.appendingPathComponent("config.json")
 let recoveryURL = base.appendingPathComponent("relock.json")
 let failureURL = base.appendingPathComponent("unlock-blocked")
 
-func session() -> SessionState? {
-    guard let d = CGSessionCopyCurrentDictionary() as? [String: Any],
-          let uid = d["kCGSSessionUserIDKey"] as? NSNumber,
-          let ident = d["CGSSessionUniqueSessionUUID"] as? String else { return nil }
-    return SessionState(uid: uid.uint32Value,
-        loginDone: (d["kCGSessionLoginDoneKey"] as? NSNumber)?.boolValue == true,
-        onConsole: (d["kCGSSessionOnConsoleKey"] as? NSNumber)?.boolValue == true,
-        identity: ident,
-        locked: (d["CGSSessionScreenIsLocked"] as? NSNumber)?.boolValue == true)
-}
+// Treat unreadable paths and broken symlinks as blocked. Only ENOENT
+// proves absence. An unverified previous attempt must never be retried.
+func attemptBlocked() -> Bool { StateFiles.hasMarker(failureURL) }
 
 func secureDirectory() throws {
     if !fm.fileExists(atPath: base.path) {
@@ -39,56 +33,22 @@ func secureDirectory() throws {
 func writeJSON(_ object: [String: Any], to url: URL) throws {
     let data = try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
     try data.write(to: url, options: .atomic)
-    try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
 }
-func readJSON(_ url: URL) -> [String: Any] {
-    guard let data = try? Data(contentsOf: url),
-          let d = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [:] }
-    return d
+// The screen-unlock process never opens an AutoFill service. The account
+// reference identifies this feature in the current user's local Keychain.
+private let unlockVault = Vault(service: Vault.unlockService)
+private let unlockRef = UUID(uuidString: "D5BFE6F0-CAEE-4EF2-AA88-55D217C306CB")!
+
+func passwordData() throws -> Data {
+    do { return try unlockVault.readData(unlockRef) }
+    catch { throw SessionError.credential }
 }
 
-func keychainQuery() -> [String: Any] {
-    [kSecClass as String: kSecClassGenericPassword,
-     kSecAttrService as String: appID,
-     kSecAttrAccount as String: NSUserName(),
-     kSecAttrSynchronizable as String: false]
-}
-func passwordData() throws -> Data {
-    // Never prompt during an automated task, and never unlock a Keychain ourselves.
-    SecKeychainSetUserInteractionAllowed(false)
-    defer { SecKeychainSetUserInteractionAllowed(true) }
-    var q = keychainQuery()
-    q[kSecReturnData as String] = true
-    q[kSecMatchLimit as String] = kSecMatchLimitOne
-    var result: CFTypeRef?
-    guard SecItemCopyMatching(q as CFDictionary, &result) == errSecSuccess,
-          let data = result as? Data, !data.isEmpty else { throw SessionError.credential }
-    return data
-}
-func hasCredential() -> Bool {
-    SecKeychainSetUserInteractionAllowed(false)
-    defer { SecKeychainSetUserInteractionAllowed(true) }
-    var q = keychainQuery()
-    q[kSecReturnAttributes as String] = true
-    return SecItemCopyMatching(q as CFDictionary, nil) == errSecSuccess
-}
+func hasCredential() -> Bool { (try? unlockVault.isEnrolled(unlockRef)) == true }
+
 func savePassword(_ password: String) throws {
-    var access: SecAccess?
-    let accessCode = SecAccessCreate("Mac Session Helper login password" as CFString, nil, &access)
-    guard accessCode == errSecSuccess, let access else {
-        throw NSError(domain: NSOSStatusErrorDomain, code: Int(accessCode))
-    }
-    var bytes = Data(password.utf8)
-    defer { bytes.resetBytes(in: 0..<bytes.count) }
-    let q = keychainQuery()
-    let attrs: [String: Any] = [kSecValueData as String: bytes, kSecAttrAccess as String: access]
-    var code = SecItemUpdate(q as CFDictionary, attrs as CFDictionary)
-    if code == errSecItemNotFound {
-        var add = q.merging(attrs) { _, new in new }
-        add[kSecAttrLabel as String] = "Mac Session Helper (local session only)"
-        code = SecItemAdd(add as CFDictionary, nil)
-    }
-    guard code == errSecSuccess else { throw NSError(domain: NSOSStatusErrorDomain, code: Int(code)) }
+    do { try unlockVault.saveUnlock(password, ref: unlockRef) }
+    catch { throw SessionError.credential }
 }
 
 func lockScreen() -> Bool {
@@ -122,16 +82,18 @@ func focusDiagnostic() -> [String: Any] {
     return info
 }
 
-func passwordFieldIsFocused() -> Bool {
-    guard let focus = attribute(AXUIElementCreateSystemWide(), kAXFocusedUIElementAttribute as CFString),
-          CFGetTypeID(focus) == AXUIElementGetTypeID() else { return false }
+func focusedLoginField() -> AXUIElement? {
+    guard AXIsProcessTrusted(),
+          let focus = attribute(AXUIElementCreateSystemWide(), kAXFocusedUIElementAttribute as CFString),
+          CFGetTypeID(focus) == AXUIElementGetTypeID() else { return nil }
     let field = unsafeBitCast(focus, to: AXUIElement.self)
     var pid: pid_t = 0
     guard AXUIElementGetPid(field, &pid) == .success,
-          isTrustedLoginwindow(pid: pid) else { return false }
-    let role = attribute(field, kAXRoleAttribute as CFString) as? String
-    let subrole = attribute(field, kAXSubroleAttribute as CFString) as? String
-    return role == (kAXTextFieldRole as String) && subrole == (kAXSecureTextFieldSubrole as String)
+          isTrustedLoginwindow(pid: pid),
+          attribute(field, kAXRoleAttribute as CFString) as? String == kAXTextFieldRole,
+          attribute(field, kAXSubroleAttribute as CFString) as? String == kAXSecureTextFieldSubrole,
+          attribute(field, kAXEnabledAttribute as CFString) as? Bool == true else { return nil }
+    return field
 }
 
 // Focus only one unambiguous secure field belonging to Apple's loginwindow.
@@ -177,7 +139,7 @@ func key(_ code: CGKeyCode, flags: CGEventFlags = []) {
     }
 }
 
-final class Helper: NSObject, NSApplicationDelegate {
+@MainActor final class Helper: NSObject, NSApplicationDelegate {
     var book = LeaseBook()
     var identity = ""
     var timer: Timer?
@@ -188,97 +150,132 @@ final class Helper: NSObject, NSApplicationDelegate {
     var listener: Int32 = -1
     var idleLockEnabled = false
     var lastTaskActivity: Double = 0
-    var statusWindow: NSWindow?
-    var statusLabel: NSTextField?
+    private let autoFill = AutoFillController()
+    private lazy var updates = Updates { [unowned self] in self.updatePolicy }
+    private var updatePolicy: UpdatePolicy {
+        UpdatePolicy(activeTasks: book.leases.count, ownsUnlock: book.ownsUnlock || book.lockPending, unlocking: unlockInProgress,
+                     configuring: configuring || autoFill.setupOpen, eligible: eligible())
+    }
+    private lazy var overview: Overview = {
+        let view = Overview()
+        view.unlock.target = self
+        view.unlock.action = #selector(setup)
+        view.autoFill.target = self
+        view.autoFill.action = #selector(showAutoFill)
+        view.refresh.target = self
+        view.refresh.action = #selector(showStatus)
+        return view
+    }()
     var unlockInProgress = false
     var cancelUnlock = false
 
     func eligible() -> Bool { session()?.eligible(uid: getuid(), identity: identity) == true }
-    var now: Double { ProcessInfo.processInfo.systemUptime }
+    private let clock = TaskClock()
+    var now: Double { clock.seconds() }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        guard getuid() != 0, let s = session(), s.loginDone, s.uid == getuid(), !s.identity.isEmpty else { exit(3) }
+        guard getuid() != 0, geteuid() == getuid(), Vault.disablePrompts(),
+              let s = session(), s.loginDone, s.uid == getuid(), !s.identity.isEmpty else { exit(3) }
+        guard Bundle.main.bundleURL.path == Companion.installed.parent.path,
+              Companion.installed.isValid,
+              Companion.installed.matches(.current, url: Companion.installed.parent, id: appID) else { exit(6) }
         identity = s.identity
         lastTaskActivity = now
         // Bound each Accessibility IPC call so stale targets cannot freeze
         // the command handler and its relock timer indefinitely.
         AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), 0.25)
         do { try secureDirectory() } catch { exit(4) }
-        let config = readJSON(configURL)
+        let config = StateFiles.readJSON(configURL)
         enabled = config["enabled"] as? Bool == true
         idleLockEnabled = config["idleLock"] as? Bool == true
         // Never restore leases or unlock at launch. A restart can only relock a
         // desktop this helper previously unlocked in THIS login session.
-        let recovery = readJSON(recoveryURL)
+        let recovery = StateFiles.readJSON(recoveryURL)
         if recovery["session"] as? String == identity {
             book.ownsUnlock = true
             try? relock()
-        } else { try? fm.removeItem(at: recoveryURL) }
+        } else { try? StateFiles.removeMarker(recoveryURL) }
         buildMenu()
         do { try startServer() } catch { exit(5) }
-        let watchdog = Timer(timeInterval: 2, repeats: true) { [weak self] _ in self?.tick() }
+        let watchdog = Timer(timeInterval: 2, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.tick() }
+        }
         timer = watchdog
         for mode in [RunLoop.Mode.default, .modalPanel, .eventTracking] {
             RunLoop.main.add(watchdog, forMode: mode)
         }
+        autoFill.open(settings: false)
+        updates.start()
         // A logout terminates this Aqua LaunchAgent. No system daemon is installed.
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        // Activating an enrolled app must not start password setup again.
-        // Repairs use the explicit CLI setup command or the menu action.
-        if !configuring { showStatus() }
+        guard !configuring, !unlockInProgress, !updates.gate.restarting else { return true }
+        showStatus()
+        #if SIGNED_UPDATES
+        updates.check()
+        #endif
         return true
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        // Sparkle must never interrupt an unlock, active task or pending relock.
+        if (updates.gate.restarting || updates.gate.waiting) && !updatePolicy.canRestart {
+            updates.gate.reset()
+            return .terminateCancel
+        }
+        return .terminateNow
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        // Best effort on normal exit. The same-session recovery marker
+        // stays on disk if macOS refuses the lock or the process is killed.
+        if (book.ownsUnlock || book.lockPending) && eligible() { try? relock() }
+        autoFill.stop()
     }
 
     func buildMenu() {
         menuItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        menuItem?.button?.image = NSImage(systemSymbolName: "lock.shield", accessibilityDescription: "Mac Auto Unlock")
+        menuItem?.button?.image = SessionMark.menuImage()
         let menu = NSMenu()
-        for (title, action) in [("Session status…", #selector(showStatus)),
-                                ("Set up / update password…", #selector(setup)),
-                                ("Pause unlocking and lock", #selector(pauseFromMenu)),
-                                ("Resume unlocking", #selector(resumeFromMenu)),
-                                ("Lock now", #selector(lockFromMenu))] {
+        func add(_ title: String, _ icon: String, _ action: Selector) {
             let item = menu.addItem(withTitle: title, action: action, keyEquivalent: "")
+            item.image = NSImage(systemSymbolName: icon, accessibilityDescription: nil)
             item.target = self
         }
+        add("Mac Session Helper…", "macwindow", #selector(showStatus))
+        menu.addItem(.separator())
+        add("Screen unlocking…", "lock.display", #selector(setup))
+        add("Password AutoFill…", "ellipsis.rectangle", #selector(showAutoFill))
+        menu.addItem(.separator())
+        add("Pause unlocking and lock", "pause.circle", #selector(pauseFromMenu))
+        add("Resume unlocking", "play.circle", #selector(resumeFromMenu))
+        add("Forget unlock password…", "trash", #selector(forgetUnlock))
+        add("Lock now", "lock", #selector(lockFromMenu))
+        menu.addItem(.separator())
+        add("Check for Updates…", "arrow.triangle.2.circlepath", #selector(checkUpdates))
         menuItem?.menu = menu
     }
 
+    @objc func checkUpdates() {
+        guard !configuring, !unlockInProgress, session()?.locked == false, !autoFill.setupOpen else { return }
+        updates.check()
+    }
+
+    @objc func showAutoFill() {
+        guard eligible(), !configuring, !unlockInProgress, session()?.locked == false,
+              !updates.gate.restarting else { return }
+        autoFill.open(settings: true)
+    }
+
     @objc func showStatus() {
-        guard !unlockInProgress else { return }
-        if statusWindow == nil {
-            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 460, height: 310),
-                                  styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
-            window.title = "Mac Auto Unlock"
-            window.isReleasedWhenClosed = false
-            let title = NSTextField(labelWithString: "Temporary desktop access")
-            title.font = .boldSystemFont(ofSize: 21)
-            title.frame = NSRect(x: 24, y: 256, width: 410, height: 30)
-            window.contentView?.addSubview(title)
-            let label = NSTextField(wrappingLabelWithString: "")
-            label.font = .systemFont(ofSize: 13)
-            label.frame = NSRect(x: 24, y: 76, width: 410, height: 170)
-            window.contentView?.addSubview(label)
-            statusLabel = label
-            let setupButton = NSButton(title: "Password setup…", target: self, action: #selector(setup))
-            setupButton.frame = NSRect(x: 20, y: 22, width: 165, height: 32)
-            let refreshButton = NSButton(title: "Refresh", target: self, action: #selector(showStatus))
-            refreshButton.frame = NSRect(x: 330, y: 22, width: 105, height: 32)
-            window.contentView?.addSubview(setupButton)
-            window.contentView?.addSubview(refreshButton)
-            window.center()
-            statusWindow = window
-        }
-        let blocked = fm.fileExists(atPath: failureURL.path)
-        let readiness = blocked ? "Local password setup is required after an unsuccessful unlock."
-            : (!AXIsProcessTrusted() ? "Enable this installed app in Device Control and Data Access."
-               : (!hasCredential() ? "Save your Mac password locally to enable task access."
-                  : "Configured. A successful live test is still required after updates."))
-        statusLabel?.stringValue = "\(readiness)\n\nDesktop: \(session()?.locked == true ? "locked" : "unlocked")\nActive tasks: \(book.leases.count)\nAutomatic unlocking: \(enabled ? "enabled" : "paused")\n\nTasks last at most 15 minutes. Initial login after shutdown remains manual. Version 1.0.6."
-        statusWindow?.makeKeyAndOrderFront(nil)
+        guard !unlockInProgress, !configuring, !updates.gate.restarting else { return }
+        overview.update(enabled: enabled, blocked: attemptBlocked(),
+                        trusted: AXIsProcessTrusted(), credential: hasCredential(),
+                        locked: session()?.locked, tasks: book.leases.count, conflict: autoFill.conflict,
+                        build: "Version \(appVersion) (\(updates.channel))")
         NSApp.activate(ignoringOtherApps: true)
+        overview.window.makeKeyAndOrderFront(nil)
     }
     func persistConfig() throws {
         try writeJSON(["enabled": enabled, "idleLock": idleLockEnabled, "idleSeconds": 900], to: configURL)
@@ -288,6 +285,7 @@ final class Helper: NSObject, NSApplicationDelegate {
         book.ownsUnlock = true
     }
     func relock() throws {
+        book.requestLock()
         guard eligible() else { throw SessionError.unsafeSession }
         if session()?.locked != true {
             guard lockScreen() else { throw SessionError.lockFailed }
@@ -295,19 +293,21 @@ final class Helper: NSObject, NSApplicationDelegate {
                 if session()?.locked == true { break }
                 Thread.sleep(forTimeInterval: 0.1)
             }
-            guard session()?.locked == true else { throw SessionError.lockFailed }
         }
+        guard let result = session(), result.eligible(uid: getuid(), identity: identity), result.locked
+        else { throw SessionError.lockFailed }
         book.clear()
-        try? fm.removeItem(at: recoveryURL)
+        try? StateFiles.removeMarker(recoveryURL)
     }
     func tick() {
         guard eligible(), !unlockInProgress else { return }
+        defer { updates.poll() }
         book.expire(now: now)
         if session()?.locked == true {
             // External/manual locking revokes every existing lease. A renewal
             // can never unlock it again.
             book.clear()
-            try? fm.removeItem(at: recoveryURL)
+            try? StateFiles.removeMarker(recoveryURL)
         } else if book.shouldRelock || (idleLockEnabled && now - lastTaskActivity >= 900 &&
             CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: UInt32.max)!) >= 900) {
             if configuring {
@@ -332,7 +332,7 @@ final class Helper: NSObject, NSApplicationDelegate {
         defer { unlockInProgress = false }
         guard eligible() else { throw SessionError.unsafeSession }
         guard enabled else { throw SessionError.disabled }
-        guard !fm.fileExists(atPath: failureURL.path) else { throw SessionError.unlockFailed }
+        guard !attemptBlocked() else { throw SessionError.unlockFailed }
         guard AXIsProcessTrusted() else { throw SessionError.accessibility }
         guard session()?.locked == true else { return }
         // Wake transitions can take several seconds. Wait for a stable secure
@@ -346,6 +346,7 @@ final class Helper: NSObject, NSApplicationDelegate {
         }
         let focusStarted = now
         var focus = StableFocus()
+        var candidate: AXUIElement?
         var dismissedSaver = false
         var requestedFocus = false
         var samples = 0
@@ -357,7 +358,10 @@ final class Helper: NSObject, NSApplicationDelegate {
                 recordUnlock(stage: "unlocked_during_wake", elapsed: now - started, samples: samples)
                 return
             }
-            let focused = displayIsAwake() && passwordFieldIsFocused()
+            let current = displayIsAwake() ? focusedLoginField() : nil
+            let focused = current != nil
+            if let current, let candidate, !CFEqual(current, candidate) { focus = StableFocus() }
+            candidate = current
             samples += 1
             if focus.observe(focused, at: now) { break }
             if now - focusStarted >= 8 {
@@ -374,7 +378,10 @@ final class Helper: NSObject, NSApplicationDelegate {
             }
             waitForSystemUpdates(0.1)
         }
-        guard eligible(), enabled, !cancelUnlock, session()?.locked == true, displayIsAwake(), passwordFieldIsFocused() else { throw SessionError.inputTarget }
+        guard let target = candidate, eligible(), enabled, !cancelUnlock, session()?.locked == true,
+              displayIsAwake(), let current = focusedLoginField(), CFEqual(current, target) else {
+            throw SessionError.inputTarget
+        }
         recordUnlock(stage: "secure_focus_verified", elapsed: now - started, samples: samples)
         // Retrieve the credential only after the input target is verified.
         var bytes = try passwordData()
@@ -400,7 +407,11 @@ final class Helper: NSObject, NSApplicationDelegate {
             var stable = StableFocus()
             while now < deadline {
                 guard eligible(), enabled, !cancelUnlock, session()?.locked == true, displayIsAwake() else { throw SessionError.interruptedInput }
-                if stable.observe(passwordFieldIsFocused(), at: now) { return }
+                // Once input starts a different secure field is not a valid
+                // continuation, even if it is also hosted by loginwindow.
+                guard let current = focusedLoginField(), CFEqual(current, target)
+                else { throw SessionError.interruptedInput }
+                if stable.observe(true, at: now) { return }
                 waitForSystemUpdates(0.05)
             }
             throw SessionError.interruptedInput
@@ -437,7 +448,7 @@ final class Helper: NSObject, NSApplicationDelegate {
             waitForSystemUpdates(0.1)
             guard enabled, !cancelUnlock else { throw SessionError.interruptedInput }
             if eligible(), session()?.locked == false {
-                try? fm.removeItem(at: failureURL)
+                try? StateFiles.removeMarker(failureURL)
                 recordUnlock(stage: "unlock_verified", elapsed: now - started, samples: samples)
                 attemptCompleted = true
                 return
@@ -447,49 +458,45 @@ final class Helper: NSObject, NSApplicationDelegate {
     }
 
     @objc func setup() {
-        guard eligible(), session()?.locked == false, !configuring, !unlockInProgress else { return }
+        guard eligible(), session()?.locked == false, !configuring, !unlockInProgress,
+              !updates.gate.restarting, !book.lockPending else { return }
         configuring = true
         defer { configuring = false }
-        NSApp.activate(ignoringOtherApps: true)
-        let alert = NSAlert()
-        alert.messageText = "Set up Mac Auto Unlock"
-        alert.informativeText = "Enter this Mac account's password. It stays in the local login Keychain and is used only when a desktop task explicitly requests an unlock.\n\nThe helper locks the screen after 15 minutes of idle time. After a restart, it resumes when macOS starts your desktop session. macOS handles FileVault and account sign-in."
-        let input = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 370, height: 25))
-        defer { input.stringValue = "" }
-        input.placeholderString = "Mac login password"
-        alert.accessoryView = input
-        alert.addButton(withTitle: "Save locally")
-        alert.addButton(withTitle: "Cancel")
-        alert.window.initialFirstResponder = input
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
-        var password = input.stringValue
-        input.stringValue = ""
+        guard var password = HelperDialog.screenUnlock().requestPassword() else { return }
         defer { password = "" }
         guard !password.isEmpty else { return }
         var setupStage = "reading the local account"
         do {
+            guard eligible(), session()?.locked == false, !book.lockPending else { throw SessionError.unsafeSession }
             guard password.utf16.count <= 1024 else { throw SessionError.invalidRequest }
             let node = try ODNode(session: ODSession.default(), type: UInt32(kODNodeTypeLocalNodes))
             let record = try node.record(withRecordType: kODRecordTypeUsers, name: NSUserName(), attributes: nil)
             setupStage = "verifying the Mac password"
             try record.verifyPassword(password)
             setupStage = "saving the password in Keychain"
+            guard eligible(), session()?.locked == false, !book.lockPending else { throw SessionError.unsafeSession }
             try savePassword(password)
+            password = ""
             enabled = true
             idleLockEnabled = true
             setupStage = "saving helper settings"
-            try persistConfig()
-            try? fm.removeItem(at: failureURL)
+            do {
+                try persistConfig()
+                if attemptBlocked() { try StateFiles.removeMarker(failureURL) }
+            } catch {
+                enabled = false
+                try? persistConfig()
+                throw SessionError.settings
+            }
             lastError = nil
             try? writeJSON(["time": ISO8601DateFormatter().string(from: Date()), "ok": true],
                            to: base.appendingPathComponent("last-setup.json"))
-            let done = NSAlert()
-            done.messageText = "Password saved locally"
-            done.informativeText = AXIsProcessTrusted()
-                ? "The helper is ready for a lock/unlock test."
-                : "Next, allow the installed app in System Settings → Privacy & Security → Accessibility. Then return to Codex for the lock/unlock test."
-            done.runModal()
+            let detail = AXIsProcessTrusted()
+                ? "Screen unlocking is enabled for desktop tasks on this Mac."
+                : "Allow Mac Session Helper in System Settings under Privacy & Security → Device Control and Data Access."
+            HelperDialog("Mac password saved", detail: detail).show()
         } catch {
+            password = ""
             let e = error as NSError
             // Domain/code only. Never persist localized descriptions or userInfo,
             // which can contain account details. Never persist password input.
@@ -497,23 +504,65 @@ final class Helper: NSObject, NSApplicationDelegate {
             try? writeJSON(["time": ISO8601DateFormatter().string(from: Date()), "ok": false,
                             "stage": setupStage, "domain": e.domain, "code": e.code],
                            to: base.appendingPathComponent("last-setup.json"))
-            let a = NSAlert(); a.messageText = "Setup was not completed"; a.informativeText = lastError!; a.runModal()
+            let guidance: String
+            switch setupStage {
+            case "verifying the Mac password":
+                guidance = "Check your current Mac login password and try again."
+            case "saving the password in Keychain":
+                guidance = "Check that your login Keychain is unlocked, then try saving again."
+            default:
+                guidance = "Setup stopped while \(setupStage). Reopen Screen unlocking and try again."
+            }
+            HelperDialog("Couldn’t finish setup", detail: guidance).show()
         }
     }
+    @objc func forgetUnlock() {
+        guard eligible(), session()?.locked == false, !configuring, !unlockInProgress,
+              !updates.gate.restarting else { return }
+        configuring = true
+        defer { configuring = false }
+        guard book.leases.isEmpty, !book.ownsUnlock, !book.lockPending else {
+            HelperDialog("Desktop in use", detail: "Finish active desktop tasks before removing the unlock password.").show()
+            return
+        }
+        guard hasCredential() else {
+            HelperDialog("No unlock password available", detail: "This build has no verified screen unlock item. Check Keychain Access for older installations.").show()
+            return
+        }
+        guard HelperDialog.forgetUnlock().show(), eligible(), session()?.locked == false else { return }
+        enabled = false
+        do {
+            try persistConfig()
+            try unlockVault.delete(unlockRef)
+            lastError = nil
+            HelperDialog("Unlock password removed", detail: "Screen unlocking is off. AutoFill settings are unchanged.").show()
+        } catch {
+            lastError = "Could not finish removing the unlock password."
+            HelperDialog("Check your local settings", detail: "Removal failed. Check the unlock password in Keychain Access and verify that unlocking is off.").show()
+        }
+    }
+
     @objc func pauseFromMenu() { _ = handle(["command": "pause"]) }
     @objc func resumeFromMenu() {
-        guard eligible(), !unlockInProgress, session()?.locked == false, hasCredential(), !fm.fileExists(atPath: failureURL.path) else { return }
-        enabled = true; try? persistConfig()
+        guard eligible(), !configuring, !unlockInProgress, session()?.locked == false, hasCredential(), !attemptBlocked() else { return }
+        guard !book.lockPending else { return }
+        enabled = true
+        do { try persistConfig() } catch {
+            enabled = false
+            lastError = SessionError.settings.rawValue
+        }
     }
     @objc func lockFromMenu() { _ = handle(["command": "lock"]) }
 
     func status() -> [String: Any] {
         let s = session()
-        return ["ok": true, "version": "1.0.6", "eligible_session": eligible(),
+        let isEligible = s?.eligible(uid: getuid(), identity: identity) == true
+        return ["ok": true, "version": appVersion, "eligible_session": isEligible,
                 "locked": s?.locked as Any? ?? NSNull(), "enabled": enabled,
                 "credential_saved": hasCredential(), "accessibility": AXIsProcessTrusted(),
-                "attempt_blocked": fm.fileExists(atPath: failureURL.path),
+                "attempt_blocked": attemptBlocked(),
                 "active_tasks": book.leases.count, "helper_unlocked_desktop": book.ownsUnlock,
+                "relock_pending": book.lockPending,
                 "idle_lock_seconds": idleLockEnabled ? 900 : 0,
                 "last_error": lastError as Any? ?? NSNull(), "setup_open": configuring,
                 "display_awake": displayIsAwake(),
@@ -524,6 +573,7 @@ final class Helper: NSObject, NSApplicationDelegate {
         do {
             let command = request["command"] as? String ?? ""
             if command == "status" { return status() }
+            guard updates.gate.permits(command) else { throw SessionError.updating }
             guard eligible() else { throw SessionError.unsafeSession }
             if unlockInProgress {
                 guard command == "lock" || command == "pause" else { throw SessionError.invalidRequest }
@@ -546,7 +596,11 @@ final class Helper: NSObject, NSApplicationDelegate {
                 try book.end(token: request["lease"] as? String ?? "")
                 return status()
             }
-            guard !configuring else { throw SessionError.notConfigured }
+            if configuring {
+                guard command == "lock" || command == "pause" else { throw SessionError.notConfigured }
+                NSApp.abortModal()
+                NSApp.modalWindow?.orderOut(nil)
+            }
             switch command {
             case "wake-check":
                 var details: [String: Any] = [:]
@@ -558,19 +612,30 @@ final class Helper: NSObject, NSApplicationDelegate {
                 guard enabled else { throw SessionError.disabled }
                 let ttl = request["seconds"] as? Double ?? 900
                 let token = UUID().uuidString
-                var proposed = book
-                let wasLocked = session()?.locked == true
-                if wasLocked { proposed.clear() }
-                proposed.expire(now: now)
-                try proposed.begin(token: token, ttl: ttl, now: now)
+                guard let initial = session(), initial.eligible(uid: getuid(), identity: identity)
+                else { throw SessionError.unsafeSession }
+                let wasLocked = initial.locked
+                if wasLocked { book.clear() }
+                book.expire(now: now)
+                // Once the last owned lease expires, finish its relock before
+                // accepting any new task, even between watchdog ticks.
+                if book.shouldRelock {
+                    try relock()
+                    throw SessionError.unknownLease
+                }
                 if wasLocked { try unlock() }
-                proposed.ownsUnlock = book.ownsUnlock
-                book = proposed
+                guard let result = session(), result.eligible(uid: getuid(), identity: identity),
+                      !result.locked, enabled else { throw SessionError.unsafeSession }
+                // The caller gets the requested duration after a successful
+                // unlock. Never overwrite intervening revocations with a copy.
+                try book.begin(token: token, ttl: ttl, now: now)
                 lastTaskActivity = now
                 lastError = nil
                 return ["ok": true, "lease": token, "seconds": ttl, "unlocked": wasLocked]
             case "renew":
-                guard session()?.locked == false else { book.clear(); throw SessionError.unknownLease }
+                guard let state = session(), state.eligible(uid: getuid(), identity: identity)
+                else { throw SessionError.unsafeSession }
+                guard !state.locked else { book.clear(); throw SessionError.unknownLease }
                 try book.renew(token: request["lease"] as? String ?? "", ttl: request["seconds"] as? Double ?? 900, now: now)
                 lastTaskActivity = now
             case "end":
@@ -578,13 +643,17 @@ final class Helper: NSObject, NSApplicationDelegate {
                 if book.shouldRelock { try relock() }
             case "lock": try relock()
             case "pause":
-                enabled = false; try persistConfig(); try relock()
+                enabled = false
+                // A settings failure must not prevent revocation.
+                let saved = (try? persistConfig()) != nil
+                try relock()
+                guard saved else { throw SessionError.settings }
             case "test-cycle":
                 guard enabled, hasCredential() else { throw SessionError.notConfigured }
                 guard AXIsProcessTrusted() else { throw SessionError.accessibility }
                 guard book.leases.isEmpty, session()?.locked == false else { throw SessionError.invalidRequest }
                 var check = try passwordData(); check.resetBytes(in: 0..<check.count)
-                guard !fm.fileExists(atPath: failureURL.path) else { throw SessionError.unlockFailed }
+                guard !attemptBlocked() else { throw SessionError.unlockFailed }
                 try relock()
                 try unlock()
                 try relock()
@@ -600,13 +669,18 @@ final class Helper: NSObject, NSApplicationDelegate {
         }
     }
 
+    func revokeUndelivered(_ token: String) {
+        guard (try? book.end(token: token)) != nil, book.shouldRelock else { return }
+        do { try relock() } catch { lastError = message(error) }
+    }
+
     func startServer() throws {
         let lockPath = base.appendingPathComponent("daemon.lock").path
         let lockFD = open(lockPath, O_CREAT | O_RDWR | O_NOFOLLOW | O_CLOEXEC, 0o600)
-        guard lockFD >= 0, flock(lockFD, LOCK_EX | LOCK_NB) == 0 else { throw SessionError.unsafeSession }
+        guard lockFD >= 0, StateFiles.privateFile(lockFD), flock(lockFD, LOCK_EX | LOCK_NB) == 0 else { throw SessionError.unsafeSession }
         listener = socket(AF_UNIX, SOCK_STREAM, 0)
         guard listener >= 0 else { throw SessionError.unsafeSession }
-        unlink(socketPath)
+        try StateFiles.removeStaleSocket(URL(fileURLWithPath: socketPath))
         var address = sockaddr_un()
         address.sun_family = sa_family_t(AF_UNIX)
         let count = MemoryLayout.size(ofValue: address.sun_path)
@@ -650,22 +724,32 @@ final class Helper: NSObject, NSApplicationDelegate {
                 if let request = validatedRequest(data) {
                     let finished = DispatchSemaphore(value: 0)
                     onMainRunLoop {
-                        response = self.handle(request)
+                        response = MainActor.assumeIsolated { self.handle(request) }
                         finished.signal()
                     }
                     finished.wait()
                 }
+                var delivered = false
                 if var output = try? JSONSerialization.data(withJSONObject: response, options: [.sortedKeys]) {
                     output.append(10)
                     output.withUnsafeBytes { p in
                         var offset = 0
                         while offset < p.count {
                             let n = write(fd, p.baseAddress! + offset, p.count - offset)
-                            if n <= 0 { break }; offset += n
+                            if n <= 0 { break }
+                            offset += n
                         }
+                        delivered = offset == p.count
                     }
                 }
                 close(fd)
+                // If sending the new lease failed, no caller can release it.
+                // Revoke only that token. Never interrupt another valid lease.
+                if !delivered, let token = response["lease"] as? String {
+                    onMainRunLoop {
+                        MainActor.assumeIsolated { self.revokeUndelivered(token) }
+                    }
+                }
             }
         }
     }
@@ -679,8 +763,10 @@ func message(_ error: Error) -> String {
 // service mode exists. This executable runs only as the user's GUI helper.
 guard CommandLine.arguments.count == 1 else { exit(2) }
 umask(0o077)
-let application = NSApplication.shared
-application.setActivationPolicy(.accessory)
-let helper = Helper()
-application.delegate = helper
-application.run()
+MainActor.assumeIsolated {
+    let application = NSApplication.shared
+    application.setActivationPolicy(.accessory)
+    let helper = Helper()
+    application.delegate = helper
+    application.run()
+}
